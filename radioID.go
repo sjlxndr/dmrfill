@@ -71,33 +71,93 @@ func QueryRadioID(filters filterFlags) (*RadioIDResults, error) {
 			}
 		}
 	}
-	baseURL.RawQuery = params.Encode()
-	logVerbose("RadioID URL %s", baseURL.String())
-	req, err := http.NewRequest("GET", baseURL.String(), nil)
-	if err != nil {
-		return nil, err
+//	baseURL.RawQuery = params.Encode()
+//	logVerbose("RadioID URL %s", baseURL.String())
+//	req, err := http.NewRequest("GET", baseURL.String(), nil)
+//	if err != nil {
+//		return nil, err
+//	}
+//	req.Header.Set("User-Agent", userAgent)
+//	req.Header.Set("Cache-Control", "max-age=3600") // Cache results for an hour
+//	resp, err := cachingHttpClient.Do(req)
+//	if err != nil {
+//		return nil, err
+//	}
+//	defer resp.Body.Close()
+//	if resp.Header.Get("X-From-Cache") == "1" {
+//		logVerbose("using cached response")
+//	}
+//	logVeryVerbose("response status %s", resp.Status)
+//	logVeryVerbose("response headers: %#v", resp.Header)
+//	decoder := json.NewDecoder(resp.Body)
+//	result := RadioIDResults{
+//		Results: []RadioIDResult{},
+//	}
+//	err = decoder.Decode(&result)
+//	if err != nil {
+//		return nil, err
+//	}
+//	logVerbose("found %d results", result.Count)
+	
+	// BEGIN PATCH
+	// RadioID honors only one id= per request, so query them one at a time
+	ids := params["id"]
+	params.Del("id")
+
+	result := RadioIDResults{Results: []RadioIDResult{}}
+
+	queries := []string{""}
+	if len(ids) > 0 {
+		queries = ids
 	}
-	req.Header.Set("User-Agent", userAgent)
-	req.Header.Set("Cache-Control", "max-age=3600") // Cache results for an hour
-	resp, err := cachingHttpClient.Do(req)
-	if err != nil {
-		return nil, err
+
+	for i, id := range queries {
+		p := url.Values{}
+		for k, vs := range params {
+			for _, v := range vs {
+				p.Add(k, v)
+			}
+		}
+		if id != "" {
+			p.Set("id", id)
+		}
+		u := *baseURL
+		u.RawQuery = p.Encode()
+		logVerbose("RadioID URL %s", u.String())
+
+		req, err := http.NewRequest("GET", u.String(), nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", userAgent)
+		req.Header.Set("Cache-Control", "max-age=3600")
+
+		resp, err := cachingHttpClient.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		cached := resp.Header.Get("X-From-Cache") == "1"
+		if cached {
+			logVerbose("using cached response")
+		}
+		logVeryVerbose("response status %s", resp.Status)
+
+		var page RadioIDResults
+		err = json.NewDecoder(resp.Body).Decode(&page)
+		resp.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		result.Results = append(result.Results, page.Results...)
+
+		if !cached && i < len(queries)-1 {
+			time.Sleep(500 * time.Millisecond)
+		}
 	}
-	defer resp.Body.Close()
-	if resp.Header.Get("X-From-Cache") == "1" {
-		logVerbose("using cached response")
-	}
-	logVeryVerbose("response status %s", resp.Status)
-	logVeryVerbose("response headers: %#v", resp.Header)
-	decoder := json.NewDecoder(resp.Body)
-	result := RadioIDResults{
-		Results: []RadioIDResult{},
-	}
-	err = decoder.Decode(&result)
-	if err != nil {
-		return nil, err
-	}
+	result.Count = len(result.Results)
 	logVerbose("found %d results", result.Count)
+	// END PATCH
+
 	// Do client filtering
 	newResults := []RadioIDResult{}
 	for _, r := range result.Results {
@@ -151,7 +211,10 @@ func QueryRadioID(filters filterFlags) (*RadioIDResults, error) {
 			}
 			logVerbose("Count - detailsTGs: %d", len(detailsTGs))
 			// logVerbose("detailsTGs: %#v", detailsTGs)
-			r.TalkGroups = detailsTGs
+			//r.TalkGroups = detailsTGs
+			if len(detailsTGs) > 0 && len(r.TalkGroups) == 0 {
+				r.TalkGroups = detailsTGs
+			}
 			if !talkgroupsRequired || len(r.TalkGroups) > 0 {
 				newResults = append(newResults, r)
 			} else {
@@ -197,7 +260,8 @@ type RadioIDResult struct {
 	TSLinked       string   `json:"ts_linked"`       // "TS1 TS2"
 	LastUpdated    time.Time
 	Band           string
-	TalkGroups     []TalkGroup
+	//TalkGroups     []TalkGroup
+	TalkGroups  []TalkGroup `json:"talkgroups"`
 }
 
 func (r RadioIDResult) GetCallsign() string {
@@ -213,8 +277,13 @@ func (r RadioIDResult) GetState() string {
 	return r.State
 }
 
+//type TalkGroup struct {
+//	Number   int
+//	TimeSlot int
+//	Name     string
+//}
 type TalkGroup struct {
-	Number   int
-	TimeSlot int
-	Name     string
+	Number   int    `json:"talkgroup"`
+	TimeSlot int    `json:"timeslot"`
+	Name     string `json:"description"`
 }
